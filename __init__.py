@@ -1,0 +1,1 @@
+"""AstrBot message authenticity plugin."""
