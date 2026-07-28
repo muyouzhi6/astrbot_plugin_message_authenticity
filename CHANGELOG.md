@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.3 - 2026-07-28
+
+- 使用 `Reply.id` 调用 NapCat `get_msg` 回查被引用消息的原始平台结构.
+- 缓存近期真实红包的消息 ID 和原始 payload, 避免 AstrBot 转换引用消息时丢失 `walletElement`.
+- 向 LLM 明确注入“被引用原消息是真实红包事件”的校验结论.
+- 补充引用真红包和 `get_msg` 缓存回归测试.
+
 ## v1.0.2 - 2026-07-28
 
 - 识别 NapCat 原生 `msgType=10`, `elementType=9` 和 `walletElement` 钱包结构.

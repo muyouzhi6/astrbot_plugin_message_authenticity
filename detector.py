@@ -144,7 +144,11 @@ class AuthenticityAssessment:
             "transfer",
             "video",
         }
-        return bool(self.labels or media_categories.intersection(self.actual_categories))
+        return bool(
+            self.labels
+            or media_categories.intersection(self.actual_categories)
+            or media_categories.intersection(self.quoted_categories)
+        )
 
     def history_annotation(self) -> str:
         if not self.suspicious:
@@ -190,6 +194,11 @@ class AuthenticityAssessment:
                 "平台原生结构已验证为真实 QQ 红包/钱包事件. "
                 "这只证明事件真实, 不代表机器人已经领取或资金已经到账."
             )
+        if "redpacket" in self.quoted_categories:
+            lines.append(
+                "通过 Reply.id 回查到的原始平台结构已验证: 被引用消息是真实 QQ "
+                "红包/钱包事件. 这只证明被引用事件真实, 不代表机器人已经领取或资金已经到账."
+            )
         if self.current_unverified_categories:
             lines.append(
                 "当前正文中未验证的文本声明: "
@@ -223,6 +232,7 @@ def analyze_message(
     plain_text: str,
     components: Iterable[Any] | None,
     raw_message: Any,
+    quoted_raw_messages: Iterable[Any] | None = None,
 ) -> AuthenticityAssessment:
     current_labels = _extract_labels(plain_text or "")
     quoted_text, quoted_components = _quoted_context(components)
@@ -242,6 +252,12 @@ def analyze_message(
         if (category := TYPE_CATEGORIES.get(_normalize_type(segment_type)))
     }
     quoted_types = _component_types(quoted_components)
+    quoted_raw_segments: list[tuple[str, Any]] = []
+    if quoted_raw_messages is not None:
+        for quoted_raw_message in quoted_raw_messages:
+            quoted_raw_segments.extend(_iter_raw_segments(quoted_raw_message))
+            quoted_types.update(_iter_trusted_platform_types(quoted_raw_message))
+    quoted_types.update(segment_type for segment_type, _ in quoted_raw_segments)
     quoted_categories = {
         category
         for segment_type in quoted_types
@@ -258,6 +274,17 @@ def analyze_message(
                 marker in payload_text for marker in ("transfer", "转账", "付款")
             ):
                 actual_categories.add("transfer")
+
+    for segment_type, data in quoted_raw_segments:
+        normalized_type = _normalize_type(segment_type)
+        if normalized_type in {"json", "jsondata", "lightapp", "ark"}:
+            payload_text = _stringify(data).casefold()
+            if any(marker in payload_text for marker in _WALLET_MARKERS):
+                quoted_categories.add("redpacket")
+            if "wallet" in payload_text and any(
+                marker in payload_text for marker in ("transfer", "转账", "付款")
+            ):
+                quoted_categories.add("transfer")
 
     current_claimed_categories = set(current_claims.values())
     quoted_claimed_categories = set(quoted_claims.values())

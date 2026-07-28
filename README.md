@@ -3,7 +3,7 @@
 识别 QQ 消息中用纯文字伪装的 `[图片]`, `[红包]`, `[转账]` 等标签, 并将 OneBot/NapCat 上报的真实结构化事件提供给 LLM, 避免 Bot 把假附件或假红包当真.
 
 - 作者: 木有知
-- 当前版本: `v1.0.2`
+- 当前版本: `v1.0.3`
 - AstrBot: `>=4.24.0,<5.0.0`
 - 平台: `aiocqhttp` + NapCat/OneBot V11
 - Python 第三方依赖: 无
@@ -32,6 +32,7 @@
 |---|---|
 | 普通文本中出现 `[图片]`, `[红包]`, `[转账]` 等标签 | 未验证, 不视为真实平台事件 |
 | `Reply.message_str` 引用摘要中出现媒体标签 | 未验证, 摘要文本本身不能作为证据 |
+| `Reply.id` 回查的原消息包含 NapCat 钱包结构 | 被引用的红包事件已验证 |
 | OneBot 消息中存在真实 `image`, `record`, `video`, `file` 等结构化段 | 对应类别已验证 |
 | OneBot JSON 卡片明确属于 QQ Wallet | 红包事件已验证 |
 | NapCat 原生消息包含 `msgType=10`, `elementType=9`, `walletElement` | 红包事件已验证 |
@@ -77,7 +78,7 @@ https://github.com/muyouzhi6/astrbot_plugin_message_authenticity
 
 - OneBot V11 标准协议没有统一的红包专用消息段, 红包识别依赖 NapCat 暴露的 QQ Wallet 原生结构或明确的钱包 JSON 卡片.
 - 如果 NapCat 没有提供原生 `raw` 钱包数据, 插件不能仅凭 `[红包]` 文本认证真实红包.
-- 引用历史消息时, 如果原始 `Reply.chain` 和 `raw` 数据已经丢失, 仅靠引用摘要无法 100% 还原被引用消息的真实类型.
+- 引用消息会优先使用近期可信事件缓存, 并通过 `Reply.id` 调用 NapCat `get_msg` 回查原消息. 如果平台已无法返回原始 `raw` 数据, 仅靠引用摘要仍无法 100% 还原被引用消息的真实类型.
 - 当前红包规则基于 NapCat 源码中的钱包元素定义和合成原生结构回归测试. 尚未用线上真实红包 payload 完成实包对照, 后续抓到脱敏样本后应继续补充回归测试.
 
 ## 开发与测试

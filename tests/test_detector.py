@@ -19,9 +19,10 @@ class Record:
 
 
 class Reply:
-    def __init__(self, message_str: str, chain=None):
+    def __init__(self, message_str: str, chain=None, id: str = "123"):
         self.message_str = message_str
         self.chain = chain or []
+        self.id = id
 
 
 def test_plain_text_redpacket_is_unverified() -> None:
@@ -291,3 +292,42 @@ def test_current_image_does_not_verify_fake_image_in_reply() -> None:
     assert "image" in assessment.actual_categories
     assert assessment.quoted_categories == ()
     assert assessment.quoted_unverified_categories == ("image",)
+
+
+def test_quoted_napcat_wallet_payload_verifies_real_redpacket() -> None:
+    assessment = analyze_message(
+        "",
+        [Reply("", [], id="456"), At()],
+        {"message": [{"type": "reply", "data": {"id": "456"}}]},
+        [
+            {
+                "message": [],
+                "raw": {
+                    "msgType": 10,
+                    "elements": [
+                        {
+                            "elementType": 9,
+                            "walletElement": {"billNo": "quoted-platform-bill"},
+                        }
+                    ],
+                },
+            }
+        ],
+    )
+
+    assert assessment.actual_categories == ("mention", "reply")
+    assert assessment.quoted_categories == ("redpacket",)
+    assert assessment.relevant
+    assert "被引用消息是真实 QQ 红包" in assessment.llm_note()
+
+
+def test_quoted_plain_redpacket_stays_unverified_after_get_msg() -> None:
+    assessment = analyze_message(
+        "这个是真的吗",
+        [Reply("[红包]红包来啦", [Plain("[红包]红包来啦")], id="789")],
+        {"message": [{"type": "reply", "data": {"id": "789"}}]},
+        [{"message": [{"type": "text", "data": {"text": "[红包]"}}]}],
+    )
+
+    assert assessment.quoted_categories == ()
+    assert assessment.quoted_unverified_categories == ("redpacket",)
