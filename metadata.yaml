@@ -4,7 +4,7 @@ short_desc: 基于 OneBot 消息段识别伪造的图片, 红包等纯文本标�
 desc: 区分用户键入的方括号媒介标签与真实 OneBot 结构化消息段, 防止 LLM 把假图片, 假红包和假转账当真.
 repo: https://github.com/muyouzhi6/astrbot_plugin_message_authenticity
 author: 木有知
-version: v1.0.3
+version: v1.0.4
 support_platforms:
   - aiocqhttp
 astrbot_version: ">=4.24.0,<5.0.0"

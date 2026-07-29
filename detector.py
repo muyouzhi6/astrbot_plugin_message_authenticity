@@ -103,7 +103,22 @@ _WALLET_MARKERS = (
     "redpacket",
     "red_packet",
     "hongbao",
+    "redbag",  # com.tencent.qun.redbag 群红包 / com.tencent.aio.redbag 私聊红包
 )
+
+# ARK 卡片精确识别——用于 JSON 解析路径，比字符串匹配更可靠
+_ARK_REDPACKET_APPS = frozenset({
+    "com.tencent.qun.redbag",         # 群红包（最常见）
+    "com.tencent.aio.redbag",         # 私聊红包
+    "com.tencent.lucky.pack",         # 口令红包
+    "com.tencent.mobileqq.qqwallet",  # 旧版钱包红包
+})
+_ARK_TRANSFER_APPS = frozenset({
+    "com.tencent.qun.transfer",
+    "com.tencent.mobileqq.transfer",
+})
+_ARK_REDPACKET_BIZSRC = frozenset({"redbag", "hongbao"})
+_ARK_REDPACKET_APPIDS = frozenset({"10000073"})  # QQ 官方红包 appid
 
 _NAPCAT_WALLET_ELEMENT_TYPE = 9
 _NAPCAT_WALLET_MESSAGE_TYPE = 10
@@ -267,24 +282,36 @@ def analyze_message(
     for segment_type, data in raw_segments:
         normalized_type = _normalize_type(segment_type)
         if normalized_type in {"json", "jsondata", "lightapp", "ark"}:
-            payload_text = _stringify(data).casefold()
-            if any(marker in payload_text for marker in _WALLET_MARKERS):
+            # 优先用 ARK JSON 精确解析，回退到字符串匹配兜底
+            if _is_ark_redpacket(data):
                 actual_categories.add("redpacket")
-            if "wallet" in payload_text and any(
-                marker in payload_text for marker in ("transfer", "转账", "付款")
-            ):
+            elif _is_ark_transfer(data):
                 actual_categories.add("transfer")
+            else:
+                payload_text = _stringify(data).casefold()
+                if any(marker in payload_text for marker in _WALLET_MARKERS):
+                    actual_categories.add("redpacket")
+                if "wallet" in payload_text and any(
+                    marker in payload_text for marker in ("transfer", "转账", "付款")
+                ):
+                    actual_categories.add("transfer")
 
     for segment_type, data in quoted_raw_segments:
         normalized_type = _normalize_type(segment_type)
         if normalized_type in {"json", "jsondata", "lightapp", "ark"}:
-            payload_text = _stringify(data).casefold()
-            if any(marker in payload_text for marker in _WALLET_MARKERS):
+            # 优先用 ARK JSON 精确解析，回退到字符串匹配兜底
+            if _is_ark_redpacket(data):
                 quoted_categories.add("redpacket")
-            if "wallet" in payload_text and any(
-                marker in payload_text for marker in ("transfer", "转账", "付款")
-            ):
+            elif _is_ark_transfer(data):
                 quoted_categories.add("transfer")
+            else:
+                payload_text = _stringify(data).casefold()
+                if any(marker in payload_text for marker in _WALLET_MARKERS):
+                    quoted_categories.add("redpacket")
+                if "wallet" in payload_text and any(
+                    marker in payload_text for marker in ("transfer", "转账", "付款")
+                ):
+                    quoted_categories.add("transfer")
 
     current_claimed_categories = set(current_claims.values())
     quoted_claimed_categories = set(quoted_claims.values())
@@ -476,6 +503,169 @@ def _iter_trusted_platform_types(raw_message: Any) -> Iterable[str]:
         gray_business_id = _read_field(json_gray_tip, "busiId")
         if str(gray_business_id) in _NAPCAT_RED_PACKET_BUSINESS_IDS:
             yield "napcat_wallet_gray_tip"
+
+
+def _parse_ark_json(data: Any) -> dict | None:
+    """解析 OneBot json 段的 data 字段，返回顶层 ARK dict 或 None。
+
+    兼容两种结构：
+    - OneBot 原始段格式：data = {"data": "{...ark json...}"}
+    - 直接传入 ARK JSON 字符串或 dict
+    """
+    # OneBot json 段：{"data": "{...json...}"} 或 {"data": {...}}
+    if isinstance(data, dict):
+        inner = data.get("data")
+        if isinstance(inner, str):
+            try:
+                obj = json.loads(inner)
+                if isinstance(obj, dict):
+                    return obj
+            except (json.JSONDecodeError, ValueError):
+                pass
+        elif isinstance(inner, dict):
+            return inner
+        # 如果 data 本身就是顶层 ARK（不含 "data" 键但含 "app" 键）
+        if "app" in data or "bizsrc" in data:
+            return data
+
+    # 直接传字符串
+    if isinstance(data, str):
+        try:
+            obj = json.loads(data)
+            return obj if isinstance(obj, dict) else None
+        except (json.JSONDecodeError, ValueError):
+            return None
+
+    return None
+
+
+def _is_ark_redpacket(data: Any) -> bool:
+    """判断 OneBot json/ark 段的 data 是否为红包 ARK 卡片。
+
+    NapCat 将 ARK 元素统一上报为 type=json，data.data 是卡片 JSON 字符串。
+    兼容两种结构：直接传 dict、传 JSON 字符串。
+    """
+    obj = _parse_ark_json(data)
+    if obj is None:
+        return False
+    # 最可靠：app 字段
+    if obj.get("app") in _ARK_REDPACKET_APPS:
+        return True
+    # bizsrc 字段（部分版本）
+    if obj.get("bizsrc") in _ARK_REDPACKET_BIZSRC:
+        return True
+    # source.appid（群红包常见）
+    source = obj.get("source")
+    if isinstance(source, dict) and str(source.get("appid", "")) in _ARK_REDPACKET_APPIDS:
+        return True
+    # meta.detail_1.appid（另一种结构）
+    meta = obj.get("meta")
+    if isinstance(meta, dict):
+        detail = meta.get("detail_1")
+        if isinstance(detail, dict) and str(detail.get("appid", "")) in _ARK_REDPACKET_APPIDS:
+            return True
+    return False
+
+
+def _is_ark_transfer(data: Any) -> bool:
+    """判断 OneBot json/ark 段的 data 是否为转账 ARK 卡片。"""
+    obj = _parse_ark_json(data)
+    if obj is None:
+        return False
+    if obj.get("app") in _ARK_TRANSFER_APPS:
+        return True
+    return False
+
+
+def extract_redpacket_description(raw_message: Any) -> str:
+    """从原始消息中提取红包/钱包描述，返回可读的单行文本。
+
+    优先级：ARK 卡片 title/desc > NapCat walletElement 字段 > 通用占位。
+    返回格式示例：
+      "[红包] 恭喜发财，大吉大利"
+      "[红包] 拼手气红包"
+      "[钱包通知] 领取了红包"  （walletGrayTipElement 场景）
+      "[红包]"                （兜底）
+    """
+    if raw_message is None:
+        return "[红包]"
+
+    # ── 1. 优先从 OneBot json/ark 段解析 ARK 卡片 ──────────────────────────
+    message = raw_message if isinstance(raw_message, (list, tuple)) else None
+    if message is None:
+        message = _read_field(raw_message, "message")
+    if isinstance(message, (list, tuple)):
+        for seg in message:
+            seg_type = _normalize_type(_read_field(seg, "type") or "")
+            if seg_type not in {"json", "jsondata", "lightapp", "ark"}:
+                continue
+            data = _read_field(seg, "data")
+            obj = _parse_ark_json(data)
+            if obj is None:
+                continue
+            title = _clean_one_line(
+                obj.get("meta", {}).get("detail_1", {}).get("title", "")
+                or obj.get("prompt", "")
+                or obj.get("desc", "")
+            )
+            if title:
+                return f"[红包] {title}"
+            return "[红包]"
+
+    # ── 2. NapCat 原生结构 walletElement ───────────────────────────────────
+    native = _read_field(raw_message, "raw")
+    if native is None and _read_field(raw_message, "elements") is not None:
+        native = raw_message
+    if native is not None:
+        elements = _read_field(native, "elements")
+        if not isinstance(elements, Iterable) or isinstance(elements, (str, bytes, Mapping)):
+            elements = (elements,) if elements is not None else ()
+        for element in elements:
+            wallet = _read_field(element, "walletElement")
+            if wallet is not None:
+                title = _clean_one_line(
+                    _read_field(wallet, "title") or _read_field(wallet, "wish") or ""
+                )
+                return f"[红包] {title}" if title else "[红包]"
+            gray_tip = _read_field(element, "grayTipElement")
+            if gray_tip is not None:
+                wallet_gray = _read_field(gray_tip, "walletGrayTipElement")
+                if wallet_gray is not None:
+                    tip = _clean_one_line(_read_field(wallet_gray, "tipsMsg") or "")
+                    return f"[钱包通知] {tip}" if tip else "[钱包通知]"
+
+    return "[红包]"
+
+
+def extract_transfer_description(raw_message: Any) -> str:
+    """从原始消息提取转账描述，返回可读的单行文本。"""
+    if raw_message is None:
+        return "[转账]"
+    message = raw_message if isinstance(raw_message, (list, tuple)) else None
+    if message is None:
+        message = _read_field(raw_message, "message")
+    if isinstance(message, (list, tuple)):
+        for seg in message:
+            seg_type = _normalize_type(_read_field(seg, "type") or "")
+            if seg_type not in {"json", "jsondata", "lightapp", "ark"}:
+                continue
+            data = _read_field(seg, "data")
+            obj = _parse_ark_json(data)
+            if obj is None:
+                continue
+            title = _clean_one_line(
+                obj.get("meta", {}).get("detail_1", {}).get("title", "")
+                or obj.get("prompt", "")
+                or obj.get("desc", "")
+            )
+            return f"[转账] {title}" if title else "[转账]"
+    return "[转账]"
+
+
+def _clean_one_line(value: Any) -> str:
+    """压缩为单行文本（从 context_aware 同款逻辑独立提取）。"""
+    text = "" if value is None else str(value)
+    return " ".join(text.replace("\r", " ").replace("\n", " ").split())
 
 
 def _read_field(value: Any, name: str) -> Any:

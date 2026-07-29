@@ -331,3 +331,213 @@ def test_quoted_plain_redpacket_stays_unverified_after_get_msg() -> None:
 
     assert assessment.quoted_categories == ()
     assert assessment.quoted_unverified_categories == ("redpacket",)
+
+
+# ── 新增：ARK JSON 精确识别路径 ────────────────────────────────────────────────
+
+
+def test_ark_qun_redbag_verifies_redpacket() -> None:
+    """com.tencent.qun.redbag 是群红包最主要的 app 值，必须被识别。"""
+    assessment = analyze_message(
+        "[红包]恭喜发财",
+        [Plain("[红包]恭喜发财")],
+        {
+            "message": [
+                {
+                    "type": "json",
+                    "data": {
+                        "data": '{"app":"com.tencent.qun.redbag","desc":"领取红包","bizsrc":"redbag"}'
+                    },
+                }
+            ]
+        },
+    )
+
+    assert "redpacket" in assessment.actual_categories
+    assert assessment.verified_categories == ("redpacket",)
+
+
+def test_ark_aio_redbag_verifies_redpacket() -> None:
+    """com.tencent.aio.redbag 是私聊红包的 app 值。"""
+    assessment = analyze_message(
+        "[红包]",
+        [Plain("[红包]")],
+        {
+            "message": [
+                {
+                    "type": "json",
+                    "data": {"data": '{"app":"com.tencent.aio.redbag"}'},
+                }
+            ]
+        },
+    )
+
+    assert "redpacket" in assessment.actual_categories
+
+
+def test_ark_source_appid_verifies_redpacket() -> None:
+    """source.appid == 10000073 也应被识别为红包（群红包常见结构）。"""
+    assessment = analyze_message(
+        "[红包]",
+        [Plain("[红包]")],
+        {
+            "message": [
+                {
+                    "type": "json",
+                    "data": {
+                        "data": '{"app":"com.tencent.other","source":{"appid":10000073}}'
+                    },
+                }
+            ]
+        },
+    )
+
+    assert "redpacket" in assessment.actual_categories
+
+
+def test_ark_meta_detail_appid_verifies_redpacket() -> None:
+    """meta.detail_1.appid == "10000073" 也应被识别（字符串形式的 appid）。"""
+    assessment = analyze_message(
+        "[红包]",
+        [Plain("[红包]")],
+        {
+            "message": [
+                {
+                    "type": "json",
+                    "data": {
+                        "data": '{"app":"other","meta":{"detail_1":{"appid":"10000073"}}}'
+                    },
+                }
+            ]
+        },
+    )
+
+    assert "redpacket" in assessment.actual_categories
+
+
+def test_ark_bizsrc_redbag_verifies_redpacket() -> None:
+    """bizsrc == "redbag" 独立字段也应被识别。"""
+    assessment = analyze_message(
+        "[红包]",
+        [Plain("[红包]")],
+        {
+            "message": [
+                {
+                    "type": "json",
+                    "data": {"data": '{"bizsrc":"redbag","view":"redbag"}'},
+                }
+            ]
+        },
+    )
+
+    assert "redpacket" in assessment.actual_categories
+
+
+def test_ark_type_segment_verifies_redpacket() -> None:
+    """type=ark（部分客户端）应与 type=json 同等处理。"""
+    assessment = analyze_message(
+        "[红包]",
+        [Plain("[红包]")],
+        {
+            "message": [
+                {
+                    "type": "ark",
+                    "data": {"data": '{"app":"com.tencent.qun.redbag"}'},
+                }
+            ]
+        },
+    )
+
+    assert "redpacket" in assessment.actual_categories
+
+
+def test_generic_miniapp_json_does_not_verify_redpacket() -> None:
+    """非红包 ARK 卡片（如小程序）不能误触发 redpacket 识别。"""
+    assessment = analyze_message(
+        "[红包]假的",
+        [Plain("[红包]假的")],
+        {
+            "message": [
+                {
+                    "type": "json",
+                    "data": {"data": '{"app":"com.tencent.miniapp","title":"某小程序"}'},
+                }
+            ]
+        },
+    )
+
+    assert assessment.unverified_categories == ("redpacket",)
+    assert "redpacket" not in assessment.actual_categories
+
+
+def test_real_redpacket_without_text_label_is_relevant() -> None:
+    """用户没有打 [红包] 文字，但真实红包段到来时，relevant 应为 True。"""
+    assessment = analyze_message(
+        "快来抢",
+        [Plain("快来抢")],
+        {
+            "message": [
+                {
+                    "type": "json",
+                    "data": {"data": '{"app":"com.tencent.qun.redbag"}'},
+                }
+            ]
+        },
+    )
+
+    assert "redpacket" in assessment.actual_categories
+    assert assessment.relevant
+    assert not assessment.suspicious
+
+
+def test_ark_redpacket_in_quoted_message_is_verified() -> None:
+    """被引用消息的 ARK 红包段也应被识别为 quoted redpacket。"""
+    assessment = analyze_message(
+        "他之前发了红包",
+        [Reply("", [], id="999"), Plain("他之前发了红包")],
+        {"message": [{"type": "reply", "data": {"id": "999"}}]},
+        [
+            {
+                "message": [
+                    {
+                        "type": "json",
+                        "data": {"data": '{"app":"com.tencent.qun.redbag"}'},
+                    }
+                ]
+            }
+        ],
+    )
+
+    assert "redpacket" in assessment.quoted_categories
+    assert assessment.relevant
+    assert "被引用消息是真实 QQ 红包" in assessment.llm_note()
+
+
+def test_malformed_json_in_ark_does_not_crash() -> None:
+    """ARK 段中的损坏 JSON 不应引发异常，回退到字符串匹配。"""
+    assessment = analyze_message(
+        "",
+        [],
+        {
+            "message": [
+                {
+                    "type": "json",
+                    "data": {"data": "{broken json{{"},
+                }
+            ]
+        },
+    )
+
+    # 不崩溃即可；损坏的 JSON 不触发红包识别
+    assert "redpacket" not in assessment.actual_categories
+
+
+def test_empty_ark_data_does_not_crash() -> None:
+    """空 data 字段不应引发异常。"""
+    assessment = analyze_message(
+        "",
+        [],
+        {"message": [{"type": "json", "data": {}}]},
+    )
+
+    assert "redpacket" not in assessment.actual_categories
