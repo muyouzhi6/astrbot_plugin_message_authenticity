@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.5 - 2026-12-09
+
+- 常规校验完成日志降为 DEBUG, 仅可疑消息保留 INFO.
+
 ## v1.0.4 - 2026-07-29
 
 - 精确识别 NapCat ARK 卡片红包: 解析 `type=json` 段的 `data.data` JSON, 匹配

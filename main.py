@@ -177,7 +177,7 @@ class MessageAuthenticityPlugin(Star):
         if assessment.suspicious:
             self._append_history_annotation(event, assessment)
 
-        logger.info(
+        (logger.info if assessment.suspicious else logger.debug)(
             f"[MessageAuthenticity] 校验完成 | "
             f"group={event.get_group_id() or 'private'} | "
             f"sender={event.get_sender_id()} | "
